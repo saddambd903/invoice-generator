@@ -41,6 +41,14 @@ class InvoiceRequest extends FormRequest
             'before_pay' => $this->input('before_pay') ?: 0,
             'now_pay' => $this->input('now_pay') ?: 0,
             'currency_other' => strtoupper(trim((string) $this->input('currency_other'))),
+            'stage' => $this->input('stage') ?: 'final', // no choice sent = final, as before drafts existed
+            // Discount, tax and shipping are optional: blank means 0.
+            'discount_type' => $this->input('discount_type') ?: 'fixed',
+            'discount_value' => $this->input('discount_value') ?: 0,
+            'tax_type' => $this->input('tax_type') ?: 'percent',
+            'tax_rate' => $this->input('tax_rate') ?: 0,
+            'tax_label' => trim((string) $this->input('tax_label')),
+            'shipping' => $this->input('shipping') ?: 0,
         ]);
     }
 
@@ -51,6 +59,7 @@ class InvoiceRequest extends FormRequest
 
         return [
             'type' => ['required', Rule::in(array_keys(Invoice::TYPES))],
+            'stage' => ['required', Rule::in(array_keys(Invoice::STAGES))],
             'number' => [
                 'nullable', 'string', 'max:40',
                 Rule::unique('invoices', 'number')
@@ -72,6 +81,13 @@ class InvoiceRequest extends FormRequest
             'items.*.quantity' => ['required', 'numeric', 'min:0', 'max:999999'],
             'items.*.unit_price' => ['required', 'numeric', 'min:0'],
 
+            'discount_type' => ['required', Rule::in(array_keys(Invoice::DISCOUNT_TYPES))],
+            'discount_value' => ['numeric', 'min:0', $this->input('discount_type') === 'percent' ? 'max:100' : 'max:99999999999'],
+            'tax_label' => ['nullable', 'string', 'max:20'],
+            'tax_type' => ['required', Rule::in(array_keys(Invoice::DISCOUNT_TYPES))],
+            'tax_rate' => ['numeric', 'min:0', $this->input('tax_type') === 'fixed' ? 'max:99999999999' : 'max:100'],
+            'shipping' => ['numeric', 'min:0'],
+
             'before_pay' => ['numeric', 'min:0'],
             'now_pay' => ['numeric', 'min:0'],
             'comment' => ['nullable', 'string', 'max:2000'],
@@ -89,8 +105,25 @@ class InvoiceRequest extends FormRequest
             'items.*.unit_price' => 'unit cost',
             'currency_other' => 'currency code',
             'before_pay' => 'before pay',
+            'discount_value' => 'discount',
+            'tax_rate' => 'tax',
+            'tax_label' => 'tax name',
             'now_pay' => 'now pay',
         ];
+    }
+
+    /** A fixed discount can't be bigger than the items it is taken off. */
+    public function withValidator($validator): void
+    {
+        $validator->after(function ($v) {
+            if ($this->input('discount_type') !== 'percent' && ! $v->errors()->has('items.*')) {
+                $subtotal = collect($this->input('items', []))
+                    ->sum(fn ($r) => round((float) ($r['quantity'] ?? 1) * (float) ($r['unit_price'] ?? 0), 2));
+                if ((float) $this->input('discount_value') > $subtotal + 0.004) {
+                    $v->errors()->add('discount_value', 'The discount cannot be more than the items subtotal.');
+                }
+            }
+        });
     }
 
     public function messages(): array

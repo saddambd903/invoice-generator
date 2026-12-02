@@ -5,7 +5,17 @@
     $currency = old('currency', $known ? $invoice->currency : 'OTHER');
     $currencyOther = old('currency_other', $known ? '' : $invoice->currency);
     $type = old('type', $invoice->type ?? 'onetime');
+    // A final invoice stays final; only new invoices and drafts get the Draft / Final choice.
+    $canChooseStage = ! $editing || $invoice->isDraft();
+    $stage = $canChooseStage ? old('stage', $editing ? 'draft' : 'final') : 'final';
     $rows = old('items', $items);
+    $discountType = old('discount_type', $invoice->discount_type ?? 'fixed');
+    $discountValue = old('discount_value', (float) $invoice->discount_value ?: '');
+    $taxLabel = old('tax_label', $invoice->tax_label ?? 'VAT');
+    $taxType = old('tax_type', $invoice->tax_type ?? 'percent');
+    $taxRate = old('tax_rate', (float) $invoice->tax_rate ?: '');
+    $shipping = old('shipping', (float) $invoice->shipping ?: '');
+    $extrasOpen = (float) $discountValue > 0 || (float) $taxRate > 0 || (float) $shipping > 0;
     $vendor = $invoice->exists ? (object) $invoice->billTo() : null;
 @endphp
 @section('title', $editing ? 'Edit '.$invoice->number : 'New invoice')
@@ -23,6 +33,7 @@
 
     <div class="row">
         <h1>{{ $editing ? 'Edit invoice '.$invoice->number : 'New invoice' }}</h1>
+        @if ($editing && $invoice->isDraft())<span class="chip draft">Draft</span>@endif
         <span class="spacer"></span>
         @if ($editing)
             <a class="btn" href="{{ route('invoices.show', $invoice) }}">Cancel</a>
@@ -31,6 +42,18 @@
     </div>
 
     <div class="sheet">
+        @if ($canChooseStage)
+            <div class="stage-row">
+                <div class="seg" role="radiogroup" aria-label="Invoice status">
+                    <label><input type="radio" name="stage" value="draft" @checked($stage === 'draft')><span>Draft</span></label>
+                    <label><input type="radio" name="stage" value="final" @checked($stage === 'final')><span>Final</span></label>
+                </div>
+                <span class="hint" id="stage-hint" data-lock-days="{{ \App\Models\Invoice::LOCK_AFTER_DAYS }}"></span>
+            </div>
+        @else
+            <input type="hidden" name="stage" value="final">
+        @endif
+
         <div class="row">
             <div class="seg" role="radiogroup" aria-label="Invoice type">
                 <label><input type="radio" name="type" id="type-onetime" value="onetime" @checked($type === 'onetime')><span>One time</span></label>
@@ -135,6 +158,40 @@
                 <textarea id="comment" name="comment" placeholder="Payment terms, bank details, thank-you note…">{{ old('comment', $invoice->comment) }}</textarea>
             </label>
             <div class="ledger" aria-label="Totals">
+                <div class="l"><span>Subtotal</span><span class="v" id="o-subtotal">0.00</span></div>
+                <details class="extras" id="extras" @if ($extrasOpen) open @endif>
+                    <summary>Discount, tax &amp; shipping <span class="muted">(optional)</span></summary>
+                    <div class="l">
+                        <label for="discount_value">Discount</label>
+                        <span class="pair">
+                            <input id="discount_value" name="discount_value" type="number" step="0.01" min="0" value="{{ $discountValue }}" placeholder="0">
+                            <select id="discount_type" name="discount_type" aria-label="Discount type">
+                                @foreach (\App\Models\Invoice::DISCOUNT_TYPES as $k => $lbl)
+                                    <option value="{{ $k }}" @selected($discountType === $k)>{{ $lbl }}</option>
+                                @endforeach
+                            </select>
+                        </span>
+                    </div>
+                    <div class="l sub" id="row-discount-amt" hidden><span>Discount amount</span><span class="v" id="o-discount">−0.00</span></div>
+                    <div class="l">
+                        <span class="pair">
+                            <input id="tax_label" name="tax_label" value="{{ $taxLabel }}" maxlength="20" aria-label="Tax name" class="tax-name" placeholder="Tax">
+                        </span>
+                        <span class="pair">
+                            <input id="tax_rate" name="tax_rate" type="number" step="0.01" min="0" value="{{ $taxRate }}" placeholder="0" aria-label="Tax">
+                            <select id="tax_type" name="tax_type" aria-label="Tax type">
+                                <option value="percent" @selected($taxType === 'percent')>%</option>
+                                <option value="fixed" @selected($taxType === 'fixed')>Amount</option>
+                            </select>
+                        </span>
+                    </div>
+                    <div class="l sub" id="row-tax-amt" hidden><span>Tax amount</span><span class="v" id="o-tax">0.00</span></div>
+                    <div class="l">
+                        <label for="shipping">Shipping</label>
+                        <input id="shipping" name="shipping" type="number" step="0.01" min="0" value="{{ $shipping }}" placeholder="0">
+                    </div>
+                    <p class="hint extras-hint">Leave at 0 to hide on the invoice. A % tax is charged after the discount; shipping is not taxed.</p>
+                </details>
                 <div class="l total"><span>Total amount</span><span class="v" id="o-total">0.00</span></div>
                 <div class="l" id="row-before"><label for="before_pay">Before pay</label><input id="before_pay" name="before_pay" type="number" step="0.01" min="0" value="{{ old('before_pay', (float) $invoice->before_pay) }}"></div>
                 <div class="l"><label for="now_pay">Now pay</label><input id="now_pay" name="now_pay" type="number" step="0.01" min="0" value="{{ old('now_pay', (float) $invoice->now_pay) }}"></div>
@@ -162,5 +219,23 @@
 @endsection
 
 @push('scripts')
+    <script>
+        // Explain what Draft / Final means, and say it on the Save buttons.
+        (function () {
+            var hint = document.getElementById('stage-hint');
+            if (!hint) return;
+            var days = hint.dataset.lockDays;
+            var buttons = document.querySelectorAll('#invoice-form button[type="submit"]');
+            function sync() {
+                var draft = document.querySelector('input[name="stage"]:checked').value === 'draft';
+                hint.textContent = draft
+                    ? 'Drafts can be edited or deleted any time.'
+                    : 'Final invoices can be edited for ' + days + ' days, then they lock.';
+                buttons.forEach(function (b) { b.textContent = draft ? 'Save draft' : 'Save as final'; });
+            }
+            document.querySelectorAll('input[name="stage"]').forEach(function (r) { r.addEventListener('change', sync); });
+            sync();
+        })();
+    </script>
     <script src="{{ asset('js/invoice-form.js') }}?v={{ filemtime(public_path('js/invoice-form.js')) }}" defer></script>
 @endpush

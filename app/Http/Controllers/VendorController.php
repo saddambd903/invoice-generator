@@ -105,8 +105,8 @@ class VendorController extends Controller
     {
         $query = $request->user()->vendors()
             ->withCount('invoices')
-            ->withSum(['invoices as billed_bdt' => fn ($q) => $q->where('currency', 'BDT')], 'total')
-            ->withSum(['invoices as due_bdt' => fn ($q) => $q->where('currency', 'BDT')->where('due', '>', 0)], 'due')
+            ->withSum(['invoices as billed_bdt' => fn ($q) => $q->final()->where('currency', 'BDT')], 'total')
+            ->withSum(['invoices as due_bdt' => fn ($q) => $q->final()->where('currency', 'BDT')->where('due', '>', 0)], 'due')
             ->withMax('invoices as last_invoice_at', 'invoice_date')
             ->when($search !== '', function ($q) use ($search) {
                 $q->where(function ($q) use ($search) {
@@ -117,8 +117,8 @@ class VendorController extends Controller
             });
 
         match ($filter) {
-            'due' => $query->whereHas('invoices', fn ($q) => $q->where('due', '>', 0)),
-            'clear' => $query->has('invoices')->whereDoesntHave('invoices', fn ($q) => $q->where('due', '>', 0)),
+            'due' => $query->whereHas('invoices', fn ($q) => $q->final()->where('due', '>', 0)),
+            'clear' => $query->whereHas('invoices', fn ($q) => $q->final())->whereDoesntHave('invoices', fn ($q) => $q->final()->where('due', '>', 0)),
             'none' => $query->doesntHave('invoices'),
             default => null,
         };
@@ -144,8 +144,8 @@ class VendorController extends Controller
             ->orderByDesc('id')
             ->get();
 
-        // Totals are kept per currency: taka and dollars are never added together.
-        $totals = $invoices->groupBy('currency')->map(function ($group) {
+        // Totals are kept per currency: taka and dollars are never added together. Drafts are not counted.
+        $totals = $invoices->filter(fn ($i) => $i->isFinal())->groupBy('currency')->map(function ($group) {
             $billed = (float) $group->sum('total');
             $outstanding = (float) $group->sum(fn ($i) => max(0, (float) $i->due));
 
@@ -238,8 +238,13 @@ class VendorController extends Controller
                 'currency' => $last->currency,
                 'next_billing_month' => $nextMonth,
                 'comment' => $last->comment,
+                'tax_label' => $last->tax_label,
+                'tax_type' => $last->tax_type,
+                'tax_rate' => (float) $last->tax_rate,
                 'due' => (float) $last->due,
                 'due_label' => $last->money($last->due),
+                // Money still owed on that invoice should be recorded there, not billed again on a new invoice.
+                'payment_url' => $last->canTakePayment() ? route('invoices.show', $last).'#payments-title' : null,
                 'items' => $last->items->map(fn ($i) => [
                     'description' => $i->description,
                     'quantity' => $i->quantity !== null ? (float) $i->quantity : 1,

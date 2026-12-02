@@ -55,6 +55,23 @@ class User extends Authenticatable
         return $this->hasMany(Invoice::class);
     }
 
+    public function payments(): HasMany
+    {
+        return $this->hasMany(Payment::class);
+    }
+
+    /** Next payment receipt number for this user: RCPT-0001, RCPT-0002, … (never reused). */
+    public function nextReceiptNumber(): string
+    {
+        $max = $this->payments()
+            ->where('receipt_number', 'like', 'RCPT-%')
+            ->pluck('receipt_number')
+            ->map(fn ($n) => (int) substr($n, 5))
+            ->max() ?? 0;
+
+        return 'RCPT-'.str_pad((string) ($max + 1), 4, '0', STR_PAD_LEFT);
+    }
+
     /**
      * Next invoice number for this user, e.g. INV-202611-004.
      * Counts up within the current month and restarts at 001 the next month.

@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>@yield('title', 'Invoices') - {{ config('app.brand') }}</title>
+    @stack('head')
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
     <script>
@@ -34,7 +35,15 @@
         <nav class="main" aria-label="Main">
             @auth
                 <a href="{{ route('invoices.create') }}" class="{{ request()->routeIs('invoices.create') ? 'on' : '' }}">New invoice</a>
-                <a href="{{ route('invoices.index') }}" class="{{ request()->routeIs('invoices.index', 'invoices.show', 'invoices.edit') ? 'on' : '' }}">Invoices</a>
+                @php
+                    // A draft (its list, or one open draft) lights up "Drafts"; everything else invoice-related lights up "Invoices".
+                    $openInvoice = request()->route('invoice');
+                    $onDrafts = (request()->routeIs('invoices.index') && request()->query('stage') === 'draft')
+                        || (request()->routeIs('invoices.show', 'invoices.edit') && $openInvoice instanceof \App\Models\Invoice && $openInvoice->isDraft());
+                    $onInvoices = ! $onDrafts && request()->routeIs('invoices.index', 'invoices.show', 'invoices.edit');
+                @endphp
+                <a href="{{ route('invoices.index') }}" class="{{ $onInvoices ? 'on' : '' }}">Invoices</a>
+                <a href="{{ route('invoices.index', ['stage' => 'draft']) }}" class="{{ $onDrafts ? 'on' : '' }}">Drafts</a>
                 <a href="{{ route('vendors.index') }}" class="{{ request()->routeIs('vendors.*') ? 'on' : '' }}">Vendors</a>
                 <a href="{{ route('profile.edit') }}" class="{{ request()->routeIs('profile.*') ? 'on' : '' }}">My business</a>
                 <a href="{{ route('account.edit') }}" class="{{ request()->routeIs('account.*') ? 'on' : '' }}" title="Name, email and password">Account</a>

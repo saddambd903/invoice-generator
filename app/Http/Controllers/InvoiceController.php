@@ -29,6 +29,8 @@ class InvoiceController extends Controller
         $user = $request->user();
         $search = trim((string) $request->query('q'));
         $status = in_array($request->query('status'), ['paid', 'partial', 'unpaid'], true) ? $request->query('status') : 'all';
+        // Two tabs: final invoices (default) and drafts. They are never listed together.
+        $stage = $request->query('stage') === 'draft' ? 'draft' : 'final';
         $perPage = in_array($request->integer('per_page'), self::PER_PAGE, true) ? $request->integer('per_page') : 20;
 
         // ---- period: all time / one month / one year / from–to (by invoice date) ----
@@ -61,9 +63,10 @@ class InvoiceController extends Controller
                         ->orWhereHas('vendor', fn ($v) => $v->where('name', 'like', "%{$search}%"));
                 });
             })
+            ->when($stage === 'draft', fn ($q) => $q->whereNull('finalized_at'), fn ($q) => $q->whereNotNull('finalized_at'))
             ->when($status === 'paid', fn ($q) => $q->where('due', '<=', 0))
-            ->when($status === 'partial', fn ($q) => $q->where('due', '>', 0)->whereRaw('(before_pay + now_pay) > 0'))
-            ->when($status === 'unpaid', fn ($q) => $q->where('due', '>', 0)->whereRaw('(before_pay + now_pay) = 0'));
+            ->when($status === 'partial', fn ($q) => $q->where('due', '>', 0)->whereRaw('(before_pay + now_pay + paid_later) > 0'))
+            ->when($status === 'unpaid', fn ($q) => $q->where('due', '>', 0)->whereRaw('(before_pay + now_pay + paid_later) = 0'));
 
         $invoices = (clone $filtered)
             ->with('vendor')
@@ -73,15 +76,20 @@ class InvoiceController extends Controller
             ->withQueryString();
 
         // Summary figures are BDT only: adding taka to dollars would be meaningless.
-        $bdt = (clone $filtered)->where('currency', 'BDT');
+        // On the Drafts tab these come out as zero: drafts never go into the money totals.
+        $bdt = (clone $filtered)->final()->where('currency', 'BDT');
         $stats = [
             'count' => (clone $filtered)->count(),
             'billed' => (float) (clone $bdt)->sum('total'),
             'outstanding' => (float) (clone $bdt)->where('due', '>', 0)->sum('due'),
-            'other_currency' => (clone $filtered)->where('currency', '!=', 'BDT')->count(),
+            'other_currency' => (clone $filtered)->final()->where('currency', '!=', 'BDT')->count(),
         ];
         $stats['collected'] = $stats['billed'] - $stats['outstanding'];
-        $stats['has_any'] = $user->invoices()->exists();
+        $stats['has_any'] = $user->invoices()->when($stage === 'draft', fn ($q) => $q->whereNull('finalized_at'), fn ($q) => $q->whereNotNull('finalized_at'))->exists();
+        $tabCounts = [
+            'final' => $user->invoices()->whereNotNull('finalized_at')->count(),
+            'draft' => $user->invoices()->whereNull('finalized_at')->count(),
+        ];
 
         // Years that have invoices, for the year picker (always includes this year).
         $years = $user->invoices()->pluck('invoice_date')
@@ -92,6 +100,8 @@ class InvoiceController extends Controller
             'stats' => $stats,
             'search' => $search,
             'status' => $status,
+            'stage' => $stage,
+            'tabCounts' => $tabCounts,
             'perPage' => $perPage,
             'perPageOptions' => self::PER_PAGE,
             'period' => $period,
@@ -162,7 +172,7 @@ class InvoiceController extends Controller
     public function show(Invoice $invoice): View
     {
         Gate::authorize('view', $invoice);
-        $invoice->load('items', 'vendor', 'user');
+        $invoice->load('items', 'vendor', 'user', 'payments');
 
         return view('invoices.show', compact('invoice'));
     }
@@ -196,6 +206,20 @@ class InvoiceController extends Controller
         return redirect()->route('invoices.show', $invoice)->with('status', "Invoice {$invoice->number} updated.");
     }
 
+    /** Draft → final. From then on the invoice can be changed for LOCK_AFTER_DAYS days, then it locks. */
+    public function finalize(Invoice $invoice): RedirectResponse
+    {
+        if ($blocked = $this->blockedChange('update', $invoice)) {
+            return $blocked;
+        }
+
+        if ($invoice->isDraft()) {
+            $invoice->update(['finalized_at' => now()]);
+        }
+
+        return redirect()->route('invoices.show', $invoice)->with('status', "Invoice {$invoice->number} is now final.");
+    }
+
     public function destroy(Invoice $invoice): RedirectResponse
     {
         if ($blocked = $this->blockedChange('delete', $invoice)) {
@@ -208,7 +232,7 @@ class InvoiceController extends Controller
     }
 
     /**
-     * Someone else's invoice: 403. The user's own invoice past its 5-day window:
+     * Someone else's invoice: 403. The user's own final invoice past its 5-day window:
      * back to the invoice with the reason. Otherwise null (go ahead).
      */
     private function blockedChange(string $ability, Invoice $invoice): ?RedirectResponse

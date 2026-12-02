@@ -107,13 +107,34 @@
             const cell = tr.querySelector('[data-total]');
             if (cell) cell.textContent = fmt(line);
         });
+        // Same rules as the server (Invoice::calculateTotals): subtotal − discount + tax + shipping.
+        const r2 = (n) => Math.round(n * 100) / 100;
+        const subtotal = r2(total);
+        const dv = Math.max(num($('#discount_value').value), 0);
+        const discount = $('#discount_type').value === 'percent'
+            ? r2(subtotal * Math.min(dv, 100) / 100)
+            : r2(Math.min(dv, subtotal));
+        const tv = Math.max(num($('#tax_rate').value), 0);
+        const tax = $('#tax_type').value === 'fixed'
+            ? r2(tv)
+            : r2((subtotal - discount) * Math.min(tv, 100) / 100);
+        const shipping = Math.max(num($('#shipping').value), 0);
+        total = r2(subtotal - discount + tax + shipping);
+        document.getElementById('o-subtotal').textContent = symbol() + fmt(subtotal);
+        document.getElementById('o-discount').textContent = '−' + symbol() + fmt(discount);
+        document.getElementById('o-tax').textContent = symbol() + fmt(tax);
+        document.getElementById('row-discount-amt').hidden = discount <= 0;
+        document.getElementById('row-tax-amt').hidden = tax <= 0;
+
         const before = type() === 'monthly' ? 0 : num($('#before_pay').value);
         const due = total - before - num($('#now_pay').value);
         document.getElementById('o-total').textContent = symbol() + fmt(total);
         document.getElementById('o-due').textContent = symbol() + fmt(due);
         document.getElementById('due-row').classList.toggle('owed', due > 0.004);
     }
-    ['#before_pay', '#now_pay'].forEach((s) => $(s).addEventListener('input', calc));
+    ['#before_pay', '#now_pay', '#discount_value', '#tax_rate', '#shipping'].forEach((s) => $(s).addEventListener('input', calc));
+    $('#discount_type').addEventListener('change', calc);
+    $('#tax_type').addEventListener('change', calc);
 
     /* ---- vendor auto-fill ---- */
     const note = document.getElementById('autofill-note');
@@ -147,6 +168,13 @@
             setCurrency(last.currency);
             setRows(last.items);
             $('#comment').value = last.comment || '';
+            // Same tax as last time for this vendor; discount and shipping start empty.
+            if (last.tax_rate > 0) {
+                $('#tax_label').value = last.tax_label || 'VAT';
+                $('#tax_rate').value = last.tax_rate;
+                $('#tax_type').value = last.tax_type || 'percent';
+                document.getElementById('extras').open = true;
+            }
             $('#before_pay').value = 0;
             $('#now_pay').value = 0;
             if (last.type === 'monthly') $('#billing_month').value = last.next_billing_month;
@@ -156,6 +184,13 @@
             if (last.due > 0.004) msg += ` That invoice still has ${last.due_label} due.`;
         }
         note.textContent = msg;
+        if (last && last.payment_url) {
+            // Getting the rest of that money? It belongs on the old invoice, not a new one.
+            const link = document.createElement('a');
+            link.href = last.payment_url;
+            link.textContent = `Getting a payment for ${last.number}? Record it there instead of making a new invoice →`;
+            note.append(document.createElement('br'), link);
+        }
         note.hidden = false;
     }
 

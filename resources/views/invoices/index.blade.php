@@ -4,14 +4,30 @@
 @section('content')
 <div class="page-head">
     <div>
-        <h1>Invoices</h1>
-        <p class="muted" style="margin:2px 0 0">Invoices you have issued, newest first. Pick a month, year or date range to see its totals.</p>
+        <h1>{{ $stage === 'draft' ? 'Draft invoices' : 'Invoices' }}</h1>
+        <p class="muted" style="margin:2px 0 0">
+            @if ($stage === 'draft')
+                Unfinished invoices. Edit them any time; they are not counted in your totals until you mark them final.
+            @else
+                Final invoices you have issued, newest first. Pick a month, year or date range to see its totals.
+            @endif
+        </p>
     </div>
     <a class="btn primary" href="{{ route('invoices.create') }}">+ New invoice</a>
 </div>
 
+<nav class="tabs" aria-label="Invoices or drafts">
+    <a href="{{ route('invoices.index') }}" class="{{ $stage === 'final' ? 'on' : '' }}" @if ($stage === 'final') aria-current="page" @endif>
+        Invoices <span class="count">{{ $tabCounts['final'] }}</span>
+    </a>
+    <a href="{{ route('invoices.index', ['stage' => 'draft']) }}" class="{{ $stage === 'draft' ? 'on' : '' }}" @if ($stage === 'draft') aria-current="page" @endif>
+        Drafts <span class="count">{{ $tabCounts['draft'] }}</span>
+    </a>
+</nav>
+
 <form id="filters" class="periodbar" method="GET" action="{{ route('invoices.index') }}">
     <input type="hidden" name="per_page" value="{{ $perPage }}">
+    @if ($stage === 'draft')<input type="hidden" name="stage" value="draft">@endif
     <div class="seg" role="radiogroup" aria-label="Period">
         @foreach ($periods as $key => $label)
             <label><input type="radio" name="period" value="{{ $key }}" @checked($period === $key)><span>{{ $label }}</span></label>
@@ -39,11 +55,12 @@
     <div class="period-label">Showing: <strong>{{ $periodLabel }}</strong></div>
 </form>
 
+@if ($stage === 'final')
 <section class="summary" aria-label="Summary for {{ $periodLabel }}">
     <div class="sum">
         <div class="k">Invoices</div>
         <div class="n">{{ number_format($stats['count']) }}</div>
-        <div class="sub">{{ $periodLabel }}</div>
+        <div class="sub">{{ $periodLabel }}{{ $tabCounts['draft'] ? ' · '.$tabCounts['draft'].' '.Str::plural('draft', $tabCounts['draft']).' not counted' : '' }}</div>
     </div>
     <div class="sum">
         <div class="k">Billed</div>
@@ -61,6 +78,7 @@
         <div class="sub">Still to be paid</div>
     </div>
 </section>
+@endif
 
 <section class="panel">
     <div class="toolbar" role="search">
@@ -73,7 +91,7 @@
         </select>
         <button class="btn" type="submit" form="filters">Search</button>
         @if ($search !== '' || $status !== 'all' || $period !== 'all')
-            <a class="btn ghost" href="{{ route('invoices.index', ['per_page' => $perPage]) }}">Clear</a>
+            <a class="btn ghost" href="{{ route('invoices.index', array_filter(['per_page' => $perPage, 'stage' => $stage === 'draft' ? 'draft' : null])) }}">Clear</a>
         @endif
     </div>
 
@@ -119,7 +137,11 @@
         </div>
     @else
         <div class="empty">
-            @if (! $stats['has_any'])
+            @if (! $stats['has_any'] && $stage === 'draft')
+                <strong>No drafts</strong>
+                Choose <em>Draft</em> when you create an invoice to save it here and finish it later.
+                <div style="margin-top:12px"><a class="btn primary" href="{{ route('invoices.create') }}">New invoice</a></div>
+            @elseif (! $stats['has_any'])
                 <strong>No invoices yet</strong>
                 Your saved invoices appear here. Only you can see them.
                 <div style="margin-top:12px"><a class="btn primary" href="{{ route('invoices.create') }}">Create your first invoice</a></div>

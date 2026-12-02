@@ -3,28 +3,54 @@
 namespace App\Models;
 
 use App\Models\Concerns\HasPublicId;
+use App\Models\Concerns\HasVerifyToken;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Invoice extends Model
 {
-    use HasPublicId;
+    use HasPublicId, HasVerifyToken;
 
     public const TYPES = ['onetime' => 'One time', 'monthly' => 'Monthly'];
 
-    /** An invoice can be edited or deleted for this many days after it was created. */
+    /** Draft invoices can be changed any time; final ones lock (see LOCK_AFTER_DAYS). */
+    public const STAGES = ['draft' => 'Draft', 'final' => 'Final'];
+
+    /** A final invoice can be edited or deleted for this many days after it was made final. */
     public const LOCK_AFTER_DAYS = 5;
 
-    /** When editing and deleting stop being allowed. */
-    public function locksAt(): \Illuminate\Support\Carbon
+    /** Only final invoices: drafts are never counted in billed / collected / outstanding totals. */
+    public function scopeFinal(\Illuminate\Database\Eloquent\Builder $query): void
     {
-        return ($this->created_at ?? now())->copy()->addDays(self::LOCK_AFTER_DAYS);
+        $query->whereNotNull('finalized_at');
+    }
+
+    public function isDraft(): bool
+    {
+        return $this->finalized_at === null;
+    }
+
+    public function isFinal(): bool
+    {
+        return ! $this->isDraft();
+    }
+
+    /** draft | final */
+    public function stage(): string
+    {
+        return $this->isDraft() ? 'draft' : 'final';
+    }
+
+    /** When editing and deleting stop being allowed. Null for a draft: drafts never lock. */
+    public function locksAt(): ?\Illuminate\Support\Carbon
+    {
+        return $this->finalized_at?->copy()->addDays(self::LOCK_AFTER_DAYS);
     }
 
     public function isLocked(): bool
     {
-        return now()->greaterThanOrEqualTo($this->locksAt());
+        return $this->isFinal() && now()->greaterThanOrEqualTo($this->locksAt());
     }
 
     public const CURRENCIES = [
@@ -37,7 +63,8 @@ class Invoice extends Model
 
     protected $fillable = [
         'vendor_id', 'vendor_name', 'vendor_phone', 'vendor_email', 'vendor_address', 'number', 'type', 'invoice_date', 'due_date', 'billing_month',
-        'currency', 'total', 'before_pay', 'now_pay', 'due', 'comment',
+        'currency', 'subtotal', 'discount_type', 'discount_value', 'discount_amount', 'tax_label', 'tax_type', 'tax_rate', 'tax_amount', 'shipping',
+        'total', 'before_pay', 'now_pay', 'due', 'comment', 'finalized_at',
     ];
 
     protected function casts(): array
@@ -45,9 +72,17 @@ class Invoice extends Model
         return [
             'invoice_date' => 'date',
             'due_date' => 'date',
+            'finalized_at' => 'datetime',
+            'subtotal' => 'decimal:2',
+            'discount_value' => 'decimal:2',
+            'discount_amount' => 'decimal:2',
+            'tax_rate' => 'decimal:2',
+            'tax_amount' => 'decimal:2',
+            'shipping' => 'decimal:2',
             'total' => 'decimal:2',
             'before_pay' => 'decimal:2',
             'now_pay' => 'decimal:2',
+            'paid_later' => 'decimal:2',
             'due' => 'decimal:2',
         ];
     }
@@ -60,6 +95,82 @@ class Invoice extends Model
     public function vendor(): BelongsTo
     {
         return $this->belongsTo(Vendor::class);
+    }
+
+    public const DISCOUNT_TYPES = ['fixed' => 'Amount', 'percent' => '%'];
+
+    /**
+     * total = subtotal − discount + tax + shipping.
+     * A % tax is charged on (subtotal − discount); a fixed tax is added as typed. Shipping is not taxed.
+     *
+     * @return array{subtotal: float, discount_amount: float, tax_amount: float, total: float}
+     */
+    public static function calculateTotals(float $subtotal, string $discountType, float $discountValue, float $taxRate, float $shipping, string $taxType = 'percent'): array
+    {
+        $subtotal = round($subtotal, 2);
+        $discount = $discountType === 'percent'
+            ? round($subtotal * min(max($discountValue, 0), 100) / 100, 2)
+            : round(min(max($discountValue, 0), $subtotal), 2);
+        $tax = $taxType === 'fixed'
+            ? round(max($taxRate, 0), 2)
+            : round(($subtotal - $discount) * min(max($taxRate, 0), 100) / 100, 2);
+
+        return [
+            'subtotal' => $subtotal,
+            'discount_amount' => $discount,
+            'tax_amount' => $tax,
+            'total' => round($subtotal - $discount + $tax + max($shipping, 0), 2),
+        ];
+    }
+
+    /** True when the invoice has any discount, tax or shipping (otherwise only "Total amount" is printed). */
+    public function hasExtras(): bool
+    {
+        return (float) $this->discount_amount > 0 || (float) $this->tax_amount > 0 || (float) $this->shipping > 0;
+    }
+
+    /** "Discount (10%)" or "Discount". */
+    public function discountLabel(): string
+    {
+        return $this->discount_type === 'percent'
+            ? 'Discount ('.rtrim(rtrim(number_format((float) $this->discount_value, 2), '0'), '.').'%)'
+            : 'Discount';
+    }
+
+    /** "VAT (15%)" for a % tax, just "VAT" for a fixed amount. */
+    public function taxLabel(): string
+    {
+        $name = $this->tax_label ?: 'Tax';
+
+        return $this->tax_type === 'fixed'
+            ? $name
+            : $name.' ('.rtrim(rtrim(number_format((float) $this->tax_rate, 2), '0'), '.').'%)';
+    }
+
+    /** Payments recorded after the invoice was issued, oldest first. */
+    public function payments(): HasMany
+    {
+        return $this->hasMany(Payment::class)->orderBy('paid_on')->orderBy('id');
+    }
+
+    /** Everything received: Before pay + Now pay on the invoice, plus every recorded payment. */
+    public function totalPaid(): float
+    {
+        return round((float) $this->before_pay + (float) $this->now_pay + (float) $this->paid_later, 2);
+    }
+
+    /** Re-add the recorded payments and recalculate what is still due. Call after a payment is added or removed. */
+    public function refreshPayments(): void
+    {
+        $this->paid_later = round((float) $this->payments()->sum('amount'), 2);
+        $this->due = round((float) $this->total - $this->totalPaid(), 2);
+        $this->save();
+    }
+
+    /** Payments can be recorded on final invoices that still have something due (even after the edit lock). */
+    public function canTakePayment(): bool
+    {
+        return $this->isFinal() && (float) $this->due > 0.004;
     }
 
     public function items(): HasMany
@@ -112,7 +223,7 @@ class Invoice extends Model
             return 'paid';
         }
 
-        return ((float) $this->before_pay + (float) $this->now_pay) > 0 ? 'partial' : 'unpaid';
+        return $this->totalPaid() > 0 ? 'partial' : 'unpaid';
     }
 
     public function statusLabel(): string

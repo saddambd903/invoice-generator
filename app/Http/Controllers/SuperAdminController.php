@@ -31,8 +31,8 @@ class SuperAdminController extends Controller
 
         $accounts = User::query()
             ->withCount(['invoices', 'vendors'])
-            ->withSum(['invoices as billed_bdt' => fn ($q) => $q->where('currency', 'BDT')], 'total')
-            ->withSum(['invoices as due_bdt' => fn ($q) => $q->where('currency', 'BDT')->where('due', '>', 0)], 'due')
+            ->withSum(['invoices as billed_bdt' => fn ($q) => $q->final()->where('currency', 'BDT')], 'total')
+            ->withSum(['invoices as due_bdt' => fn ($q) => $q->final()->where('currency', 'BDT')->where('due', '>', 0)], 'due')
             ->withMax('invoices as last_invoice_at', 'invoice_date')
             ->when($search !== '', function ($q) use ($search) {
                 $q->where(function ($q) use ($search) {
@@ -51,7 +51,7 @@ class SuperAdminController extends Controller
             default => $accounts->orderByDesc('created_at')->orderByDesc('id'),
         };
 
-        $bdt = Invoice::where('currency', 'BDT');
+        $bdt = Invoice::final()->where('currency', 'BDT');
         $platform = [
             'accounts' => User::count(),
             'new_this_month' => User::where('created_at', '>=', now()->startOfMonth())->count(),
@@ -81,12 +81,12 @@ class SuperAdminController extends Controller
 
         $vendors = $account->vendors()
             ->withCount('invoices')
-            ->withSum(['invoices as due_bdt' => fn ($q) => $q->where('currency', 'BDT')->where('due', '>', 0)], 'due')
+            ->withSum(['invoices as due_bdt' => fn ($q) => $q->final()->where('currency', 'BDT')->where('due', '>', 0)], 'due')
             ->orderBy('name')
             ->paginate(15, ['*'], 'vendors_page')
             ->withQueryString();
 
-        $bdt = $account->invoices()->where('currency', 'BDT');
+        $bdt = $account->invoices()->final()->where('currency', 'BDT');
         $stats = [
             'invoices' => $account->invoices()->count(),
             'vendors' => $account->vendors()->count(),
